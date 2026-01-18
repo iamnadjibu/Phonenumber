@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Phone Number Cleaner Tool</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-latest/package/dist/xlsx.full.min.js"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        .drag-active { border-color: #3b82f6; background-color: #eff6ff; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800 min-h-screen p-6">
+
+    <div class="max-w-4xl mx-auto">
+        <!-- Header -->
+        <div class="text-center mb-10">
+            <h1 class="text-3xl font-bold text-gray-900 mb-2">Excel/CSV Phone Number Fixer</h1>
+            <p class="text-gray-500">Upload your student lists. We'll add the leading '0' and format it correctly.</p>
+        </div>
+
+        <!-- Main Card -->
+        <div class="bg-white rounded-xl shadow-lg p-8 border border-gray-100">
+            
+            <!-- Drop Zone -->
+            <div id="drop-zone" class="border-2 border-dashed border-gray-300 rounded-xl p-10 text-center cursor-pointer transition-all duration-200 hover:border-blue-400 hover:bg-gray-50">
+                <i class="fas fa-file-csv text-4xl text-blue-500 mb-4"></i>
+                <p class="text-lg font-medium text-gray-700">Drop your files here</p>
+                <p class="text-sm text-gray-400 mt-1">Accepts .csv and .xlsx</p>
+                <input type="file" id="file-input" class="hidden" multiple accept=".csv, .xlsx, .xls">
+            </div>
+
+            <!-- Options -->
+            <div class="mt-6 flex flex-wrap gap-4 items-center justify-center p-4 bg-gray-50 rounded-lg">
+                <label class="flex items-center space-x-2 cursor-pointer">
+                    <input type="checkbox" id="use-apostrophe" class="form-checkbox h-5 w-5 text-blue-600 rounded">
+                    <span class="text-sm text-gray-700">Add apostrophe prefix (e.g., <code>'078...</code>)</span>
+                </label>
+                <div class="text-xs text-gray-400 ml-2 border-l pl-3 border-gray-300">
+                    Recommended only if you plan to save as CSV later. <br>For Excel, leaving this unchecked is usually better (we force Text format).
+                </div>
+            </div>
+
+            <!-- File List & Processing Area -->
+            <div id="file-list" class="mt-8 space-y-4">
+                <!-- Dynamic file items will appear here -->
+            </div>
+
+        </div>
+    </div>
+
+    <!-- Template for a File Item -->
+    <template id="file-item-template">
+        <div class="file-item bg-white border border-gray-200 rounded-lg p-4 shadow-sm animate-fade-in">
+            <div class="flex items-center justify-between mb-4">
+                <div class="flex items-center space-x-3">
+                    <div class="bg-green-100 p-2 rounded-lg">
+                        <i class="fas fa-file-excel text-green-600"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-semibold text-gray-800 filename">filename.csv</h3>
+                        <p class="text-xs text-gray-500 status">Ready to process</p>
+                    </div>
+                </div>
+                <button class="download-btn hidden bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors">
+                    <i class="fas fa-download mr-2"></i> Download Fixed
+                </button>
+            </div>
+
+            <!-- Column Selector -->
+            <div class="column-select-area mb-4">
+                <label class="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">Select Phone Column</label>
+                <select class="column-select w-full p-2 border border-gray-300 rounded-md text-sm focus:ring-2 focus:ring-blue-500 outline-none">
+                    <option value="">Detecting columns...</option>
+                </select>
+            </div>
+
+            <!-- Preview Table -->
+            <div class="overflow-x-auto border border-gray-100 rounded-md bg-gray-50 p-2">
+                <table class="w-full text-left text-xs">
+                    <thead>
+                        <tr class="text-gray-400 border-b border-gray-200">
+                            <th class="pb-2 pl-2">Original (Preview)</th>
+                            <th class="pb-2 pl-2 text-green-600 font-bold">Result (Preview)</th>
+                        </tr>
+                    </thead>
+                    <tbody class="preview-body font-mono text-gray-600">
+                        <!-- Preview rows go here -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </template>
+
+    <script>
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('file-input');
+        const fileList = document.getElementById('file-list');
+        const template = document.getElementById('file-item-template');
+        const useApostropheCheck = document.getElementById('use-apostrophe');
+
+        // Keywords to auto-detect the phone column
+        const PHONE_KEYWORDS = ['phone', 'mobile', 'contact', 'tel', 'cel', 'telephone'];
+
+        // Drag & Drop Handlers
+        dropZone.addEventListener('click', () => fileInput.click());
+        dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('drag-active'); });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-active'));
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('drag-active');
+            handleFiles(e.dataTransfer.files);
+        });
+        fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+
+        function handleFiles(files) {
+            Array.from(files).forEach(processFile);
+        }
+
+        function processFile(file) {
+            const reader = new FileReader();
+            
+            reader.onload = (e) => {
+                const data = new Uint8Array(e.target.result);
+                const workbook = XLSX.read(data, { type: 'array' });
+                const firstSheetName = workbook.SheetNames[0];
+                const worksheet = workbook.Sheets[firstSheetName];
+                
+                // Convert to JSON to analyze columns
+                const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "" });
+                
+                if (jsonData.length < 1) {
+                    alert(`File ${file.name} appears to be empty.`);
+                    return;
+                }
+
+                const headers = jsonData[0];
+                createFileUI(file, headers, jsonData, workbook);
+            };
+            
+            reader.readAsArrayBuffer(file);
+        }
+
+        function cleanPhoneNumber(raw, addApostrophe) {
+            let str = String(raw).trim();
+            
+            // Remove float decimal if present (e.g. "788... .0")
+            if (str.endsWith('.0')) str = str.slice(0, -2);
+            
+            // Keep only digits
+            let digits = str.replace(/\D/g, '');
+            
+            if (!digits) return raw; // Return original if empty
+
+            // Fix 250 prefix if it makes it too long
+            if (digits.startsWith('250') && digits.length > 9) {
+                digits = digits.substring(3);
+            }
+
+            // Ensure starts with 0 if length is 9 (RW standard)
+            if (digits.length === 9) {
+                digits = '0' + digits;
+            }
+
+            if (addApostrophe) {
+                return "'" + digits;
+            }
+            return digits;
+        }
+
+        function createFileUI(file, headers, fullData, originalWorkbook) {
+            const clone = template.content.cloneNode(true);
+            const container = clone.querySelector('.file-item');
+            const filenameEl = clone.querySelector('.filename');
+            const selectEl = clone.querySelector('.column-select');
+            const previewBody = clone.querySelector('.preview-body');
+            const downloadBtn = clone.querySelector('.download-btn');
+            
+            filenameEl.textContent = file.name;
+
+            // Populate Column Select
+            selectEl.innerHTML = '';
+            let bestMatchIndex = -1;
+
+            headers.forEach((header, index) => {
+                const option = document.createElement('option');
+                option.value = index;
+                option.textContent = header || `Column ${index + 1}`;
+                selectEl.appendChild(option);
+
+                // Auto-detect logic
+                if (bestMatchIndex === -1 && header) {
+                    const lower = header.toString().toLowerCase();
+                    if (PHONE_KEYWORDS.some(k => lower.includes(k))) {
+                        bestMatchIndex = index;
+                    }
+                }
+            });
+
+            if (bestMatchIndex !== -1) {
+                selectEl.value = bestMatchIndex;
+            }
+
+            // Render Preview Function
+            const updatePreview = () => {
+                previewBody.innerHTML = '';
+                const colIdx = parseInt(selectEl.value);
+                const useApos = useApostropheCheck.checked;
+
+                // Show first 5 data rows (skip header)
+                fullData.slice(1, 6).forEach(row => {
+                    const original = row[colIdx] !== undefined ? row[colIdx] : "";
+                    const cleaned = cleanPhoneNumber(original, useApos);
+                    
+                    const tr = document.createElement('tr');
+                    tr.classList.add('border-b', 'border-gray-100');
+                    tr.innerHTML = `
+                        <td class="pl-2 py-1 truncate max-w-[150px] text-gray-400">${original}</td>
+                        <td class="pl-2 py-1 truncate max-w-[150px] text-green-700 font-bold bg-green-50">${cleaned}</td>
+                    `;
+                    previewBody.appendChild(tr);
+                });
+            };
+
+            // Download Logic
+            downloadBtn.addEventListener('click', () => {
+                const colIdx = parseInt(selectEl.value);
+                const useApos = useApostropheCheck.checked;
+                const newRows = [];
+
+                // Copy header
+                newRows.push(headers);
+
+                // Process all rows
+                for (let i = 1; i < fullData.length; i++) {
+                    const row = [...fullData[i]]; // Copy row
+                    if (row[colIdx] !== undefined) {
+                        row[colIdx] = cleanPhoneNumber(row[colIdx], useApos);
+                    }
+                    newRows.push(row);
+                }
+
+                // Create new Workbook
+                const newWs = XLSX.utils.aoa_to_sheet(newRows);
+                
+                // IMPORTANT: Set column format to Text so '0' doesn't disappear in Excel
+                // We assume the phone column is 'colIdx'. 
+                if (!newWs['!cols']) newWs['!cols'] = [];
+                // Initialize cols array if needed
+                for(let c=0; c<=headers.length; c++) {
+                    if(!newWs['!cols'][c]) newWs['!cols'][c] = { wch: 15 }; 
+                }
+                
+                // Force Text format '@' on the phone column
+                newWs['!cols'][colIdx] = { wch: 15, z: '@' };
+
+                // Scan cells in that column and force type 's' (string)
+                // This ensures Excel treats "078..." as "078..." and not 78...
+                const range = XLSX.utils.decode_range(newWs['!ref']);
+                for (let R = range.s.r + 1; R <= range.e.r; ++R) {
+                    const cellRef = XLSX.utils.encode_cell({r: R, c: colIdx});
+                    if (newWs[cellRef]) {
+                        newWs[cellRef].t = 's'; // Force string type
+                        newWs[cellRef].z = '@'; // Force text format
+                    }
+                }
+
+                const newWb = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(newWb, newWs, "Refined Data");
+                
+                const newFileName = file.name.replace(/\.(csv|xlsx|xls)$/i, "") + "_Refined.xlsx";
+                XLSX.writeFile(newWb, newFileName);
+            });
+
+            // Listeners
+            selectEl.addEventListener('change', updatePreview);
+            useApostropheCheck.addEventListener('change', updatePreview);
+            downloadBtn.classList.remove('hidden');
+
+            // Initial render
+            updatePreview();
+            fileList.appendChild(container);
+        }
+    </script>
+</body>
+</html>
